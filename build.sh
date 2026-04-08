@@ -43,10 +43,10 @@ xcrun actool \
     "$ICON_CATALOG" \
     "$ICON_SOURCE"
 
-# Copy SPM resource bundles — place at .app root where Bundle.module expects them
+# Copy SPM resource bundles into Contents/Resources
 for bundle in .build/*/release/*.bundle; do
     if [ -e "$bundle" ]; then
-        cp -R "$bundle" "$APP_BUNDLE/"
+        cp -R "$bundle" "$APP_BUNDLE/Contents/Resources/"
         break
     fi
 done
@@ -54,6 +54,7 @@ done
 echo "Ad-hoc code signing..."
 codesign --force --sign - "$APP_BUNDLE/Contents/Helpers/codeisland-bridge"
 codesign --force --sign - "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
+codesign --force --sign - "$APP_BUNDLE"
 
 echo "Done: $APP_BUNDLE"
 echo "Run: open $APP_BUNDLE"

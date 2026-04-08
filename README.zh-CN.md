@@ -21,7 +21,7 @@
 
 CodeIsland 住在你 MacBook 的刘海区域，实时展示 AI 编码 Agent 的工作状态。不用再频繁切窗口去看 Claude 是否在等审批、Codex 是否完成了任务。
 
-它通过 Unix socket IPC 连接 **9 种 AI 编码工具**，在刘海面板中展示会话状态、工具调用、权限请求等信息——全部呈现在一个紧凑的像素风面板中。
+它通过 Unix socket IPC 连接 **9 种 AI 编码工具**，在刘海面板中展示会话状态、审批请求、AI 回复等信息——全部呈现在一个紧凑的像素风面板中。
 
 ## 功能特性
 
@@ -30,6 +30,7 @@ CodeIsland 住在你 MacBook 的刘海区域，实时展示 AI 编码 Agent 的�
 - **实时状态追踪** — 查看活跃会话、工具调用和 AI 回复
 - **权限管理** — 直接在面板上审批/拒绝工具权限请求
 - **问题回答** — 无需离开当前应用即可回答 Agent 的问题
+- **远程 SSH 监控** — 监控运行在远程服务器上的 Claude Code 和 Codex 会话
 - **像素风角色** — 每个 AI 工具都有专属的像素动画角色
 - **一键跳转** — 点击会话直接跳转到对应的终端标签页或 IDE 窗口
 - **智能通知抑制** — 标签页级终端检测：只在你正在看该会话的标签页时抑制通知，而不是整个终端应用
@@ -42,15 +43,15 @@ CodeIsland 住在你 MacBook 的刘海区域，实时展示 AI 编码 Agent 的�
 
 | | 工具 | 事件 | 跳转 | 状态 |
 |:---:|------|------|------|------|
-| <img src="docs/images/mascots/claude.gif" width="28"> | <img src="Sources/CodeIsland/Resources/cli-icons/claude.png" width="16"> Claude Code | 13 | 终端标签页 | 完整 |
+| <img src="docs/images/mascots/claude.gif" width="28"> | <img src="Sources/CodeIsland/Resources/cli-icons/claude.png" width="16"> Claude Code | 10 | 终端标签页 | 完整 |
 | <img src="docs/images/mascots/codex.gif" width="28"> | <img src="Sources/CodeIsland/Resources/cli-icons/codex.png" width="16"> Codex | 3 | 终端 | 基础 |
-| <img src="docs/images/mascots/gemini.gif" width="28"> | <img src="Sources/CodeIsland/Resources/cli-icons/gemini.png" width="16"> Gemini CLI | 6 | 终端 | 完整 |
-| <img src="docs/images/mascots/cursor.gif" width="28"> | <img src="Sources/CodeIsland/Resources/cli-icons/cursor.png" width="16"> Cursor | 10 | IDE | 完整 |
-| <img src="docs/images/mascots/copilot.gif" width="28"> | <img src="Sources/CodeIsland/Resources/cli-icons/copilot.png" width="16"> Copilot | 6 | 终端 | 完整 |
-| <img src="docs/images/mascots/qoder.gif" width="28"> | <img src="Sources/CodeIsland/Resources/cli-icons/qoder.png" width="16"> Qoder | 10 | IDE | 完整 |
-| <img src="docs/images/mascots/factory.gif" width="28"> | <img src="Sources/CodeIsland/Resources/cli-icons/factory.png" width="16"> Factory | 10 | IDE | 完整 |
-| <img src="docs/images/mascots/codebuddy.gif" width="28"> | <img src="Sources/CodeIsland/Resources/cli-icons/codebuddy.png" width="16"> CodeBuddy | 10 | APP/终端 | 完整 |
-| <img src="docs/images/mascots/opencode.gif" width="28"> | <img src="Sources/CodeIsland/Resources/cli-icons/opencode.png" width="16"> OpenCode | All | APP/终端 | 完整 |
+| <img src="docs/images/mascots/gemini.gif" width="28"> | <img src="Sources/CodeIsland/Resources/cli-icons/gemini.png" width="16"> Gemini CLI | 4 | 终端 | 完整 |
+| <img src="docs/images/mascots/cursor.gif" width="28"> | <img src="Sources/CodeIsland/Resources/cli-icons/cursor.png" width="16"> Cursor | 4 | IDE | 完整 |
+| <img src="docs/images/mascots/copilot.gif" width="28"> | <img src="Sources/CodeIsland/Resources/cli-icons/copilot.png" width="16"> Copilot | 4 | 终端 | 完整 |
+| <img src="docs/images/mascots/qoder.gif" width="28"> | <img src="Sources/CodeIsland/Resources/cli-icons/qoder.png" width="16"> Qoder | 8 | IDE | 完整 |
+| <img src="docs/images/mascots/factory.gif" width="28"> | <img src="Sources/CodeIsland/Resources/cli-icons/factory.png" width="16"> Factory | 8 | IDE | 完整 |
+| <img src="docs/images/mascots/codebuddy.gif" width="28"> | <img src="Sources/CodeIsland/Resources/cli-icons/codebuddy.png" width="16"> CodeBuddy | 8 | APP/终端 | 完整 |
+| <img src="docs/images/mascots/opencode.gif" width="28"> | <img src="Sources/CodeIsland/Resources/cli-icons/opencode.png" width="16"> OpenCode | 5 | APP/终端 | 完整 |
 
 ## 安装
 
@@ -78,8 +79,9 @@ brew install --cask codeisland
 git clone https://github.com/wxtsky/CodeIsland.git
 cd CodeIsland
 
-# 开发模式（debug 构建 + 启动）
-swift build && open .build/debug/CodeIsland.app
+# 开发模式（debug 构建）
+swift build
+.build/debug/CodeIsland
 
 # 发布模式（通用二进制：Apple Silicon + Intel）
 ./build.sh
@@ -97,19 +99,22 @@ AI 工具 (Claude/Codex/Gemini/Cursor/...)
           → 实时更新 UI
 ```
 
-CodeIsland 在每个 AI 工具的配置中安装轻量级 hooks。当工具触发事件（会话开始、工具调用、权限请求等）时，hook 通过 Unix socket 发送 JSON 消息。CodeIsland 监听此 socket 并即时更新刘海面板。
+CodeIsland 在每个 AI 工具的配置中安装轻量级 hooks。当工具触发事件（会话开始、发送消息、权限请求、停止等）时，hook 通过 Unix socket 发送 JSON 消息。CodeIsland 监听此 socket 并即时更新刘海面板。
 
 **OpenCode** 使用 JS 插件直接连接 socket，无需 bridge 二进制。
 
+对于 **远程主机**，CodeIsland 会通过 SSH 上传一个很小的 hook helper，并把远程 Unix socket 转发回本地，因此远程 Claude Code 和 Codex 会话也能和本机会话一起显示。
+
 ## 设置
 
-CodeIsland 提供 7 个标签页的设置面板：
+CodeIsland 提供 8 个标签页的设置面板：
 
 - **通用** — 语言、登录时启动、显示器选择
 - **行为** — 自动隐藏、智能抑制、会话清理
 - **外观** — 面板高度、字体大小、AI 回复行数
 - **角色** — 预览所有像素风角色及动画
 - **声音** — 8-bit 风格音效通知
+- **远程** — 添加 SSH 主机并监控远程会话
 - **Hooks** — 查看 CLI 安装状态、重新安装或卸载 hooks
 - **关于** — 版本信息和链接
 

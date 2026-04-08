@@ -5,8 +5,12 @@ import Foundation
 private enum HookId {
     static let current = "codeisland"
     static let legacy = "vibenotch"
+    static let conflictingCodexBridge = "vibe-island-bridge"
     static func isOurs(_ s: String) -> Bool {
         s.contains(current) || s.contains(legacy)
+    }
+    static func isConflictingCodexHook(_ s: String) -> Bool {
+        s.contains(conflictingCodexBridge)
     }
 }
 
@@ -56,9 +60,6 @@ struct ConfigInstaller {
             format: .claude,
             events: [
                 ("UserPromptSubmit", 5, true),
-                ("PreToolUse", 5, false),
-                ("PostToolUse", 5, true),
-                ("PostToolUseFailure", 5, true),
                 ("PermissionRequest", 86400, false),
                 ("PermissionDenied", 5, true),
                 ("Stop", 5, true),
@@ -71,7 +72,6 @@ struct ConfigInstaller {
             ],
             versionedEvents: [
                 "PermissionDenied": "2.1.89",
-                "PostToolUseFailure": "2.1.89",
             ]
         ),
         // Codex
@@ -82,8 +82,6 @@ struct ConfigInstaller {
             events: [
                 ("SessionStart", 5, false),
                 ("UserPromptSubmit", 5, false),
-                ("PreToolUse", 5, false),
-                ("PostToolUse", 5, false),
                 ("Stop", 5, false),
             ]
         ),
@@ -95,8 +93,6 @@ struct ConfigInstaller {
             events: [
                 ("SessionStart", 5000, false),
                 ("SessionEnd", 5000, false),
-                ("BeforeTool", 5000, false),
-                ("AfterTool", 5000, false),
                 ("BeforeAgent", 5000, false),
                 ("AfterAgent", 5000, false),
             ]
@@ -108,12 +104,6 @@ struct ConfigInstaller {
             format: .flat,
             events: [
                 ("beforeSubmitPrompt", 5, false),
-                ("beforeShellExecution", 5, false),
-                ("afterShellExecution", 5, false),
-                ("beforeReadFile", 5, false),
-                ("afterFileEdit", 5, false),
-                ("beforeMCPExecution", 5, false),
-                ("afterMCPExecution", 5, false),
                 ("afterAgentThought", 5, false),
                 ("afterAgentResponse", 5, false),
                 ("stop", 5, false),
@@ -126,8 +116,6 @@ struct ConfigInstaller {
             format: .claude,
             events: [
                 ("UserPromptSubmit", 5, true),
-                ("PreToolUse", 5, false),
-                ("PostToolUse", 5, true),
                 ("SessionStart", 5, false),
                 ("SessionEnd", 5, true),
                 ("Stop", 5, true),
@@ -144,8 +132,6 @@ struct ConfigInstaller {
             format: .claude,
             events: [
                 ("UserPromptSubmit", 5, true),
-                ("PreToolUse", 5, false),
-                ("PostToolUse", 5, true),
                 ("SessionStart", 5, false),
                 ("SessionEnd", 5, true),
                 ("Stop", 5, true),
@@ -162,8 +148,6 @@ struct ConfigInstaller {
             format: .claude,
             events: [
                 ("UserPromptSubmit", 5, true),
-                ("PreToolUse", 5, false),
-                ("PostToolUse", 5, true),
                 ("SessionStart", 5, false),
                 ("SessionEnd", 5, true),
                 ("Stop", 5, true),
@@ -182,8 +166,6 @@ struct ConfigInstaller {
                 ("sessionStart", 5, false),
                 ("sessionEnd", 5, true),
                 ("userPromptSubmitted", 5, false),
-                ("preToolUse", 5, false),
-                ("postToolUse", 5, true),
                 ("errorOccurred", 5, true),
             ]
         ),
@@ -577,14 +559,24 @@ struct ConfigInstaller {
         }
 
         var hooks = root[cli.configKey] as? [String: Any] ?? [:]
+        let events = compatibleEvents(for: cli)
         // Quote the path in case home directory contains spaces or special characters
         let quotedBridge = bridgeCommand.contains(" ") ? "\"\(bridgeCommand)\"" : bridgeCommand
         let baseCommand = "\(quotedBridge) --source \(cli.source)"
 
-        for (event, timeout, _) in cli.events {
+        // Remove all of our old hooks first so deprecated events don't linger forever.
+        for key in Array(hooks.keys) {
+            guard var entries = hooks[key] as? [[String: Any]] else { continue }
+            entries.removeAll { containsOurHook($0) || containsConflictingHook($0, for: cli) }
+            if entries.isEmpty {
+                hooks.removeValue(forKey: key)
+            } else {
+                hooks[key] = entries
+            }
+        }
+
+        for (event, timeout, _) in events {
             var eventEntries = hooks[event] as? [[String: Any]] ?? []
-            // Remove old hooks before adding fresh ones (ensures reinstall works)
-            eventEntries.removeAll { containsOurHook($0) }
 
             let entry: [String: Any]
             switch cli.format {
@@ -684,13 +676,15 @@ struct ConfigInstaller {
         guard let root = parseJSONFile(at: cli.fullPath, fm: fm),
               let hooks = root[cli.configKey] as? [String: Any] else { return false }
         // Check that ALL required events have our hook installed, not just any one
-        let allPresent = cli.events.allSatisfy { (event, _, _) in
+        let expectedEvents = compatibleEvents(for: cli)
+        let allPresent = expectedEvents.allSatisfy { (event, _, _) in
             guard let entries = hooks[event] as? [[String: Any]] else { return false }
             return entries.contains { containsOurHook($0) }
         }
         guard allPresent else { return false }
         // Also check for stale "async" keys that need cleanup
         if hasStaleAsyncKey(hooks) { return false }
+        if hasUnexpectedOrConflictingHooks(hooks, for: cli, expectedEvents: expectedEvents) { return false }
         return true
     }
 
@@ -709,17 +703,41 @@ struct ConfigInstaller {
 
     /// Check if a hook entry contains our hook command
     private static func containsOurHook(_ entry: [String: Any]) -> Bool {
+        commandStrings(in: entry).contains(where: HookId.isOurs)
+    }
+
+    /// Clean up known legacy Codex hooks that duplicate CodeIsland events.
+    private static func containsConflictingHook(_ entry: [String: Any], for cli: CLIConfig) -> Bool {
+        guard cli.source == "codex" else { return false }
+        return commandStrings(in: entry).contains(where: HookId.isConflictingCodexHook)
+    }
+
+    private static func commandStrings(in entry: [String: Any]) -> [String] {
+        var commands: [String] = []
         // Claude/nested format: entry.hooks[].command
         if let hookList = entry["hooks"] as? [[String: Any]] {
-            return hookList.contains {
-                let cmd = $0["command"] as? String ?? ""
-                return HookId.isOurs(cmd)
-            }
+            commands.append(contentsOf: hookList.compactMap { $0["command"] as? String })
         }
         // Flat format: entry.command
-        if let cmd = entry["command"] as? String, HookId.isOurs(cmd) { return true }
+        if let cmd = entry["command"] as? String { commands.append(cmd) }
         // Copilot format: entry.bash
-        if let cmd = entry["bash"] as? String, HookId.isOurs(cmd) { return true }
+        if let cmd = entry["bash"] as? String { commands.append(cmd) }
+        return commands
+    }
+
+    private static func hasUnexpectedOrConflictingHooks(
+        _ hooks: [String: Any],
+        for cli: CLIConfig,
+        expectedEvents: [(String, Int, Bool)]
+    ) -> Bool {
+        let expectedNames = Set(expectedEvents.map(\.0))
+        for (event, value) in hooks {
+            guard let entries = value as? [[String: Any]] else { continue }
+            for entry in entries {
+                if containsConflictingHook(entry, for: cli) { return true }
+                if !expectedNames.contains(event), containsOurHook(entry) { return true }
+            }
+        }
         return false
     }
 
@@ -781,11 +799,9 @@ struct ConfigInstaller {
 
     /// The JS plugin source — embedded as resource or bundled alongside
     private static func opencodePluginSource() -> String? {
-        // Try SPM resource bundle (where build actually places it)
-        if let url = Bundle.module.url(forResource: "codeisland-opencode", withExtension: "js", subdirectory: "Resources"),
+        if let url = AppResources.url(forResource: "codeisland-opencode", withExtension: "js", subdirectory: "Resources"),
            let src = try? String(contentsOf: url) { return src }
-        // Fallback: try without subdirectory
-        if let url = Bundle.module.url(forResource: "codeisland-opencode", withExtension: "js"),
+        if let url = AppResources.url(forResource: "codeisland-opencode", withExtension: "js"),
            let src = try? String(contentsOf: url) { return src }
         return nil
     }
@@ -837,7 +853,7 @@ struct ConfigInstaller {
     }
 
     /// Current OpenCode plugin version — bump when codeisland-opencode.js changes
-    private static let opencodePluginVersion = "v2"
+    private static let opencodePluginVersion = "v3"
 
     private static func isOpencodePluginInstalled(fm: FileManager) -> Bool {
         guard fm.fileExists(atPath: opencodePluginPath),
